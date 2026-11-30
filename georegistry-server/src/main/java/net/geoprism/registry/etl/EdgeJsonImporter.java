@@ -129,7 +129,11 @@ public class EdgeJsonImporter
 
           // UID
 
-          GeoObjectApplyEdgeEvent event = new GeoObjectApplyEdgeEvent(sourceCode, sourceType, graphType.getTypeInfo(), targetCode, targetType, startDate, endDate, source != null ? source.getCode() : null, ImportStrategy.NEW_ONLY, validate);
+          // An edge's own data source (bulk export) takes precedence over the
+          // data source given for the whole file
+          String dataSource = joEdge.has("dataSource") ? joEdge.get("dataSource").getAsString() : ( source != null ? source.getCode() : null );
+
+          GeoObjectApplyEdgeEvent event = new GeoObjectApplyEdgeEvent(sourceCode, sourceType, graphType.getTypeInfo(), targetCode, targetType, startDate, endDate, dataSource, ImportStrategy.NEW_ONLY, validate);
 
           this.gateway.publish(GenericEventMessage.asEventMessage(event));
 

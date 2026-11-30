@@ -30,6 +30,7 @@ import { environment } from 'src/environments/environment';
  */
 export const EXPORT_SECTIONS = [
   'ORGANIZATIONS',
+  'DATA_SOURCES',
   'METADATA',
   'GEO_OBJECTS',
   'HIERARCHIES',
@@ -48,7 +49,7 @@ export const EXPORT_SECTIONS = [
  */
 export const EXPORT_SECTION_GROUPS: { key: string; sections: string[] }[][] = [
   [
-    { key: 'CONFIGURATION', sections: ['ORGANIZATIONS', 'METADATA', 'LIST_TYPES'] },
+    { key: 'CONFIGURATION', sections: ['ORGANIZATIONS', 'DATA_SOURCES', 'METADATA', 'LIST_TYPES'] },
     { key: 'BUSINESS', sections: ['BUSINESS_OBJECTS', 'BUSINESS_EDGES'] },
   ],
   [

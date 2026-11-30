@@ -52,6 +52,8 @@ import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -101,13 +103,17 @@ import net.geoprism.registry.graph.ConceptEdgeType;
 import net.geoprism.registry.graph.DirectedAcyclicGraphType;
 import net.geoprism.registry.graph.UndirectedGraphType;
 import net.geoprism.registry.graph.transition.TransitionEvent;
+import net.geoprism.registry.graph.DataSource;
+import net.geoprism.registry.graph.SourceAuthority;
 import net.geoprism.registry.model.BusinessObject;
 import net.geoprism.registry.model.ConceptObject;
+import net.geoprism.registry.model.DataSourceDTO;
 import net.geoprism.registry.model.ServerElement;
 import net.geoprism.registry.model.ServerGeoObjectIF;
 import net.geoprism.registry.model.ServerGeoObjectType;
 import net.geoprism.registry.model.ServerHierarchyType;
 import net.geoprism.registry.model.ServerOrganization;
+import net.geoprism.registry.model.SourceAuthorityDTO;
 import net.geoprism.registry.service.request.SerializedListTypeCache;
 import net.geoprism.registry.view.ObjectOverTimeDTO;
 import net.geoprism.registry.view.BulkImportSummary;
@@ -160,6 +166,12 @@ public class BulkImportService implements BulkImportServiceIF
   @Autowired
   private CommitBusinessServiceIF           commitService;
 
+  @Autowired
+  private SourceAuthorityBusinessServiceIF  authorityService;
+
+  @Autowired
+  private DataSourceBusinessServiceIF       sourceService;
+
   @FunctionalInterface
   private interface ImportStep
   {
@@ -182,6 +194,10 @@ public class BulkImportService implements BulkImportServiceIF
         // 0) Import the organizations, types are only imported for existing
         // organizations
         runStep("importing organizations", () -> importOrganizations(directory, summary));
+
+        // 0b) Import the source authorities and data sources. Geo objects and
+        // edges refer to their data source by code.
+        runStep("importing data sources", () -> importDataSources(directory, summary));
 
         // 1) Import the metadata
         runStep("importing metadata", () -> importMetadata(directory, summary));
@@ -549,6 +565,60 @@ public class BulkImportService implements BulkImportServiceIF
     return count;
   }
 
+  /**
+   * Creates or updates the source authorities, then the data sources, matching
+   * existing records by code. Exports made before data sources were included
+   * have no data-sources folder, so nothing is imported.
+   */
+  @Transaction
+  protected void importDataSources(File directory, BulkImportSummary summary) throws IOException
+  {
+    File subdirectory = new File(directory, BulkExportService.DATA_SOURCES_FOLDER);
+
+    if (!subdirectory.exists())
+    {
+      return;
+    }
+
+    ObjectMapper mapper = BulkExportService.dataSourceMapper();
+
+    File authorities = new File(subdirectory, BulkExportService.AUTHORITIES_FILE);
+
+    if (authorities.exists())
+    {
+      List<SourceAuthorityDTO> dtos = mapper.readValue(authorities, new TypeReference<List<SourceAuthorityDTO>>()
+      {
+      });
+
+      for (SourceAuthorityDTO dto : dtos)
+      {
+        dto.setOid(this.authorityService.getByCode(dto.getCode()).map(SourceAuthority::getOid).orElse(null));
+
+        this.authorityService.apply(dto);
+      }
+
+      summary.add("Source authorities", dtos.size());
+    }
+
+    File sources = new File(subdirectory, BulkExportService.DATA_SOURCES_FILE);
+
+    if (sources.exists())
+    {
+      List<DataSourceDTO> dtos = mapper.readValue(sources, new TypeReference<List<DataSourceDTO>>()
+      {
+      });
+
+      for (DataSourceDTO dto : dtos)
+      {
+        dto.setOid(this.sourceService.getByCode(dto.getCode()).map(DataSource::getOid).orElse(null));
+
+        this.sourceService.apply(dto);
+      }
+
+      summary.add("Data sources", dtos.size());
+    }
+  }
+
   protected void importUserData(File directory, BulkImportSummary summary) throws IOException
   {
     File file = new File(new File(directory, "users"), "users.json");
@@ -681,6 +751,7 @@ public class BulkImportService implements BulkImportServiceIF
               Date startDate = GeoRegistryUtil.parseDate(jObject.get("startDate").getAsString());
               Date endDate = GeoRegistryUtil.clampEndDate(GeoRegistryUtil.parseDate(jObject.get("endDate").getAsString()));
               String uid = jObject.get("uid").getAsString();
+              String dataSource = jObject.has("dataSource") ? jObject.get("dataSource").getAsString() : null;
 
               ServerGeoObjectType parentType = ServerGeoObjectType.get(parentTypeCode);
               ServerGeoObjectType childType = ServerGeoObjectType.get(childTypeCode);
@@ -701,7 +772,7 @@ public class BulkImportService implements BulkImportServiceIF
                 return object;
               });
 
-              this.eventService.publish(new GeoObjectCreateParentEvent(child.getCode(), childType.getTypeInfo(), uid, hierarchy.getTypeInfo(), startDate, endDate, parent.getCode(), parentType.getTypeInfo(), null, true));
+              this.eventService.publish(new GeoObjectCreateParentEvent(child.getCode(), childType.getTypeInfo(), uid, hierarchy.getTypeInfo(), startDate, endDate, parent.getCode(), parentType.getTypeInfo(), dataSource, true));
 
               summary.increment("Hierarchy relationships");
             }

@@ -30,9 +30,14 @@ import java.util.TreeSet;
 
 import org.apache.commons.io.FileUtils;
 import org.commongeoregistry.adapter.dataaccess.GeoObjectOverTime;
+import org.commongeoregistry.adapter.dataaccess.LocalizedValue;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -64,7 +69,9 @@ import net.geoprism.registry.graph.transition.TransitionEvent;
 import net.geoprism.registry.model.BusinessObject;
 import net.geoprism.registry.model.ConceptObject;
 import net.geoprism.registry.model.ServerGeoObjectIF;
+import net.geoprism.registry.model.DataSourceDTO;
 import net.geoprism.registry.model.ServerGeoObjectType;
+import net.geoprism.registry.model.SourceAuthorityDTO;
 import net.geoprism.registry.model.ServerHierarchyType;
 import net.geoprism.registry.model.ServerOrganization;
 import net.geoprism.registry.query.graph.BasicVertexQuery;
@@ -82,6 +89,15 @@ public class BulkExportService implements BulkExportServiceIF
   public static final String                        CONCEPT_OBJECTS_FOLDER = "concept-objects";
 
   public static final String                        CONCEPT_EDGES_FOLDER   = "concept-edges";
+
+  /**
+   * DATA_SOURCES section
+   */
+  public static final String                        DATA_SOURCES_FOLDER    = "data-sources";
+
+  public static final String                        AUTHORITIES_FILE       = "source-authorities.json";
+
+  public static final String                        DATA_SOURCES_FILE      = "data-sources.json";
 
   @Autowired
   private BusinessTypeBusinessServiceIF             bTypeService;
@@ -116,6 +132,12 @@ public class BulkExportService implements BulkExportServiceIF
   @Autowired
   private ConceptObjectBusinessServiceIF            cObjectService;
 
+  @Autowired
+  private SourceAuthorityBusinessServiceIF          authorityService;
+
+  @Autowired
+  private DataSourceBusinessServiceIF               sourceService;
+
   @Override
   public void createExport(File zipfile, Set<BulkExportSection> sections)
   {
@@ -126,6 +148,7 @@ public class BulkExportService implements BulkExportServiceIF
       try
       {
         export(sections, BulkExportSection.ORGANIZATIONS, this::exportOrganizations, directory);
+        export(sections, BulkExportSection.DATA_SOURCES, this::exportDataSources, directory);
         export(sections, BulkExportSection.METADATA, this::exportMetadata, directory);
         export(sections, BulkExportSection.GEO_OBJECTS, this::exportGeoObjectData, directory);
         export(sections, BulkExportSection.HIERARCHIES, this::exportHierarchyData, directory);
@@ -175,6 +198,57 @@ public class BulkExportService implements BulkExportServiceIF
 
       gson.toJson(this.orgService.exportToJson(), writer);
     }
+  }
+
+  /**
+   * Writes the source authorities and data sources. Geo objects and edges refer
+   * to their data source by code, so these must be imported before them.
+   */
+  private void exportDataSources(File directory) throws IOException
+  {
+    File subdirectory = new File(directory, DATA_SOURCES_FOLDER);
+    subdirectory.mkdirs();
+
+    ObjectMapper mapper = dataSourceMapper();
+
+    // Records are matched by code on import, so the oids of this server are
+    // not exported
+    List<SourceAuthorityDTO> authorities = this.authorityService.getAll().stream().map(authority -> {
+      SourceAuthorityDTO dto = this.authorityService.toDTO(authority);
+      dto.setOid(null);
+
+      return dto;
+    }).toList();
+
+    List<DataSourceDTO> sources = this.sourceService.getAll().stream().map(source -> {
+      DataSourceDTO dto = this.sourceService.toDTO(source);
+      dto.setOid(null);
+
+      return dto;
+    }).toList();
+
+    mapper.writerWithDefaultPrettyPrinter().writeValue(new File(subdirectory, AUTHORITIES_FILE), authorities);
+    mapper.writerWithDefaultPrettyPrinter().writeValue(new File(subdirectory, DATA_SOURCES_FILE), sources);
+  }
+
+  /**
+   * Mapper for the source authority and data source DTOs. LocalizedValue has an
+   * isNull() method which Jackson would otherwise write as a "null" property it
+   * can't read back, and null fields (the oid) are left out of the file.
+   */
+  public static ObjectMapper dataSourceMapper()
+  {
+    ObjectMapper mapper = new ObjectMapper();
+    mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
+    mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    mapper.addMixIn(LocalizedValue.class, LocalizedValueMixIn.class);
+
+    return mapper;
+  }
+
+  @JsonIgnoreProperties({ "null" })
+  private static abstract class LocalizedValueMixIn
+  {
   }
 
   private void exportUserData(File directory) throws IOException
@@ -506,7 +580,7 @@ public class BulkExportService implements BulkExportServiceIF
       while (skip < count)
       {
         StringBuilder statement = new StringBuilder();
-        statement.append("SELECT uid AS uid, out.uid AS parentUid, out.@class AS parentClass, in.uid AS childUid, in.@class AS childClass, startDate AS startDate, endDate AS endDate");
+        statement.append("SELECT uid AS uid, out.uid AS parentUid, out.@class AS parentClass, in.uid AS childUid, in.@class AS childClass, startDate AS startDate, endDate AS endDate, dataSource.code AS dataSourceCode");
         statement.append(" FROM " + type.getMdEdgeDAO().getDBClassName());
         statement.append(" ORDER BY out.@rid, in.@rid");
         statement.append(" SKIP " + skip);
@@ -540,6 +614,8 @@ public class BulkExportService implements BulkExportServiceIF
           object.addProperty("startDate", GeoRegistryUtil.formatDate(startDate, false));
           object.addProperty("endDate", GeoRegistryUtil.formatDate(endDate, false));
 
+          addDataSource(object, result);
+
           gson.toJson(object, writer);
         }
 
@@ -547,6 +623,16 @@ public class BulkExportService implements BulkExportServiceIF
       }
 
       writer.endArray();
+    }
+  }
+
+  private void addDataSource(JsonObject object, Map<String, Object> result)
+  {
+    Object dataSourceCode = result.get("dataSourceCode");
+
+    if (dataSourceCode != null)
+    {
+      object.addProperty("dataSource", dataSourceCode.toString());
     }
   }
 
@@ -612,7 +698,7 @@ public class BulkExportService implements BulkExportServiceIF
       while (skip < count)
       {
         StringBuilder statement = new StringBuilder();
-        statement.append("SELECT out.code AS sourceCode, out.@class AS sourceClass, in.code AS targetCode, in.@class AS targetClass, startDate AS startDate, endDate AS endDate");
+        statement.append("SELECT out.code AS sourceCode, out.@class AS sourceClass, in.code AS targetCode, in.@class AS targetClass, startDate AS startDate, endDate AS endDate, dataSource.code AS dataSourceCode");
         statement.append(" FROM " + mdEdge.getDbClassName());
         statement.append(" ORDER BY out.@rid, in.@rid");
         statement.append(" SKIP " + skip);
@@ -636,7 +722,14 @@ public class BulkExportService implements BulkExportServiceIF
           ServerGeoObjectType sourceType = ServerGeoObjectType.get(sourceVertex);
           ServerGeoObjectType targetType = ServerGeoObjectType.get(targetVertex);
 
-          String key = sourceCode.compareTo(targetCode) > 0 ? sourceCode + "-" + targetCode : targetCode + "-" + sourceCode;
+          // Codes are only unique within a type, so the key includes the types.
+          // An undirected edge can be stored in either direction, so only for
+          // undirected graphs are A-B and B-A the same edge.
+          String sourceKey = sourceType.getCode() + ":" + sourceCode;
+          String targetKey = targetType.getCode() + ":" + targetCode;
+          boolean undirected = UndirectedGraphType.CLASS.equals(graphTypeClass);
+
+          String key = ( undirected && sourceKey.compareTo(targetKey) < 0 ) ? targetKey + "|" + sourceKey : sourceKey + "|" + targetKey;
 
           if (!keys.contains(key))
           {
@@ -647,6 +740,8 @@ public class BulkExportService implements BulkExportServiceIF
             object.addProperty("targetType", targetType.getCode());
             object.addProperty("startDate", GeoRegistryUtil.formatDate(startDate, false));
             object.addProperty("endDate", GeoRegistryUtil.formatDate(endDate, false));
+
+            addDataSource(object, result);
 
             gson.toJson(object, writer);
 

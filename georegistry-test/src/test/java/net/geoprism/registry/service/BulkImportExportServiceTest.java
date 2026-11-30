@@ -47,7 +47,14 @@ import net.geoprism.registry.model.ServerParentGraphNode;
 import net.geoprism.registry.model.ServerParentTreeNode;
 import net.geoprism.registry.model.graph.VertexComponent;
 import net.geoprism.registry.service.business.BulkImportExportBusinessServiceIF;
+import net.geoprism.registry.model.AuthorityType;
+import net.geoprism.registry.model.DataSourceDTO;
+import net.geoprism.registry.model.GovernanceLevel;
+import net.geoprism.registry.model.MetadataProfile;
+import net.geoprism.registry.model.SourceAuthorityDTO;
 import net.geoprism.registry.service.business.BulkExportSection;
+import net.geoprism.registry.service.business.DataSourceBusinessServiceIF;
+import net.geoprism.registry.service.business.SourceAuthorityBusinessServiceIF;
 import net.geoprism.registry.service.business.BusinessEdgeTypeBusinessServiceIF;
 import net.geoprism.registry.service.business.BusinessObjectBusinessServiceIF;
 import net.geoprism.registry.service.business.BusinessTypeBusinessServiceIF;
@@ -109,6 +116,12 @@ public class BulkImportExportServiceTest extends USADatasetTest
 
   @Autowired
   private GPRTransitionEventBusinessService         teService;
+
+  @Autowired
+  private SourceAuthorityBusinessServiceIF          authorityService;
+
+  @Autowired
+  private DataSourceBusinessServiceIF               sourceService;
 
   @Autowired
   private GPRTransitionBusinessService              tService;
@@ -367,6 +380,72 @@ public class BulkImportExportServiceTest extends USADatasetTest
     }
     finally
     {
+      FileUtils.deleteQuietly(file);
+    }
+  }
+
+  @Test
+  public void testExportImportDataSources() throws Exception
+  {
+    final String authorityCode = "BULK_TEST_AUTHORITY";
+    final String sourceCode = "BULK_TEST_SOURCE";
+
+    File file = File.createTempFile("gpr-dump", ".zip");
+
+    try
+    {
+      TestDataSet.executeRequestAsUser(USATestData.USER_ADMIN, () -> {
+        SourceAuthorityDTO authority = new SourceAuthorityDTO();
+        authority.setCode(authorityCode);
+        authority.setLabel(new LocalizedValue("Bulk test authority"));
+        authority.setDescription(new LocalizedValue("Bulk test authority description"));
+        authority.setAuthorityType(AuthorityType.GOVERNMENT);
+        this.authorityService.apply(authority);
+
+        DataSourceDTO source = new DataSourceDTO();
+        source.setCode(sourceCode);
+        source.setLabel(new LocalizedValue("Bulk test source"));
+        source.setDescription(new LocalizedValue("Bulk test source description"));
+        source.setUri("terraframe.com#data/bulk-test");
+        source.setGovernanceLevel(GovernanceLevel.OFFICIAL);
+        source.setMetadataProfile(MetadataProfile.DCAT);
+        source.setAuthority(authorityCode);
+        this.sourceService.apply(source);
+
+        this.service.createExport(file, EnumSet.of(BulkExportSection.DATA_SOURCES));
+
+        // Remove them so the import has to recreate them
+        this.sourceService.delete(this.sourceService.getByCode(sourceCode).orElseThrow());
+        this.authorityService.delete(this.authorityService.getByCode(authorityCode).orElseThrow());
+
+        Assertions.assertTrue(this.sourceService.getByCode(sourceCode).isEmpty());
+
+        this.service.importData(new FileInputStream(file));
+
+        SourceAuthorityDTO importedAuthority = this.authorityService.toDTO(this.authorityService.getByCode(authorityCode).orElseThrow());
+        Assertions.assertEquals("Bulk test authority", importedAuthority.getLabel().getValue());
+        Assertions.assertEquals(AuthorityType.GOVERNMENT, importedAuthority.getAuthorityType());
+
+        DataSourceDTO importedSource = this.sourceService.toDTO(this.sourceService.getByCode(sourceCode).orElseThrow());
+        Assertions.assertEquals("Bulk test source", importedSource.getLabel().getValue());
+        Assertions.assertEquals("terraframe.com#data/bulk-test", importedSource.getUri());
+        Assertions.assertEquals(GovernanceLevel.OFFICIAL, importedSource.getGovernanceLevel());
+        Assertions.assertEquals(MetadataProfile.DCAT, importedSource.getMetadataProfile());
+        Assertions.assertEquals(authorityCode, importedSource.getAuthority());
+
+        // Importing again updates the existing records instead of duplicating them
+        this.service.importData(new FileInputStream(file));
+
+        Assertions.assertEquals(1, this.sourceService.getAll().stream().filter(s -> s.getCode().equals(sourceCode)).count());
+      });
+    }
+    finally
+    {
+      TestDataSet.executeRequestAsUser(USATestData.USER_ADMIN, () -> {
+        this.sourceService.getByCode(sourceCode).ifPresent(this.sourceService::delete);
+        this.authorityService.getByCode(authorityCode).ifPresent(this.authorityService::delete);
+      });
+
       FileUtils.deleteQuietly(file);
     }
   }
