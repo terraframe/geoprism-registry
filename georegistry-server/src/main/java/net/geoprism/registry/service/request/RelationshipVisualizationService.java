@@ -177,7 +177,7 @@ public class RelationshipVisualizationService
         }
         else
         {
-          final GraphType graphType = this.edgeTypeService.getByCode(relationshipType, graphTypeCode);
+          final GraphType graphType = this.edgeTypeService.getByCodeOrThrow(relationshipType, graphTypeCode);
 
           geoObjects.add(this.objectService.toGeoObject(rootGo, date));
 
@@ -320,7 +320,7 @@ public class RelationshipVisualizationService
         }
         else
         {
-          final GraphType graphType = this.edgeTypeService.getByCode(relationshipType, graphTypeCode);
+          final GraphType graphType = this.edgeTypeService.getByCodeOrThrow(relationshipType, graphTypeCode);
 
           stabilityPeriods = stabilityPeriod.getStabilityPeriods(selected, List.of(graphType.getMdEdgeDAO().getDBClassName()));
           if (nullDateIsLatest && date == null && stabilityPeriods.size() > 1)
@@ -850,7 +850,7 @@ public class RelationshipVisualizationService
   @Request(RequestType.SESSION)
   public void deleteEdge(String sessionId, String relationshipType, String graphTypeCode, String edgeOid)
   {
-    final EdgeType edgeType = this.edgeTypeService.getByCode(relationshipType, graphTypeCode);
+    final EdgeType edgeType = this.edgeTypeService.getByCodeOrThrow(relationshipType, graphTypeCode);
 
     this.eObjectService.getByOid(edgeType, edgeOid).ifPresent(edge -> {
       this.eventService.remove(edgeType, edge);

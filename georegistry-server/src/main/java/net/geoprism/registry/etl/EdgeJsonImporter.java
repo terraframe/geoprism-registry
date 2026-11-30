@@ -109,8 +109,7 @@ public class EdgeJsonImporter
         final String graphTypeClass = joGraphType.get("graphTypeClass").getAsString();
         final String code = joGraphType.get("code").getAsString();
 
-        final GraphType graphType = this.service.getByCode(graphTypeClass, code);
-        String edgeType = EdgeType.getTypeCode(graphType);
+        final GraphType graphType = this.service.getByCodeOrThrow(graphTypeClass, code);
 
         JsonArray edges = joGraphType.get("edges").getAsJsonArray();
 

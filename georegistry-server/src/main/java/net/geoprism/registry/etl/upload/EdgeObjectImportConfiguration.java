@@ -290,7 +290,7 @@ public class EdgeObjectImportConfiguration extends ImportConfiguration
 
     this.setValidate(dto.getValidate());
 
-    this.setGraphType(this.service.getByCode(dto.getGraphTypeClass(), dto.getGraphTypeCode()));
+    this.setGraphType(this.service.getByCodeOrThrow(dto.getGraphTypeClass(), dto.getGraphTypeCode()));
 
     return this;
   }
