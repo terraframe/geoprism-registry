@@ -30,6 +30,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
+import com.runwaysdk.dataaccess.transaction.Transaction;
+
 import net.geoprism.registry.RollbackCheckpoint;
 import net.geoprism.registry.axon.config.RegistryEventStore;
 import net.geoprism.registry.axon.event.repository.AbstractGeoObjectEdgeEvent;
@@ -70,6 +72,7 @@ public class RollbackEventService
   @Autowired
   private RepositoryProjection      projection;
 
+  @Transaction
   public void rollback(RollbackCheckpoint checkpoint)
   {
     try
