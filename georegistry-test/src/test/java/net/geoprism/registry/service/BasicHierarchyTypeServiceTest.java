@@ -4,6 +4,7 @@
 package net.geoprism.registry.service;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -73,9 +74,9 @@ public class BasicHierarchyTypeServiceTest implements InstanceTestClassListener
 
     try
     {
-      ServerHierarchyType test = this.service.get(hierarchyType.getCode());
+      Optional<ServerHierarchyType> test = this.service.get(hierarchyType.getCode());
 
-      Assertions.assertNotNull(test);
+      Assertions.assertTrue(test.isPresent());
     }
     finally
     {

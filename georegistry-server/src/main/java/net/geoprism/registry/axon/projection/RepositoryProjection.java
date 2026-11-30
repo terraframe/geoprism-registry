@@ -4,17 +4,17 @@
  * This file is part of Geoprism Registry(tm).
  *
  * Geoprism Registry(tm) is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Lesser General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
  *
  * Geoprism Registry(tm) is distributed in the hope that it will be useful, but
- * WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Lesser General Public License for more details.
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License
+ * for more details.
  *
- * You should have received a copy of the GNU Lesser General Public
- * License along with Geoprism Registry(tm).  If not, see <http://www.gnu.org/licenses/>.
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with Geoprism Registry(tm). If not, see <http://www.gnu.org/licenses/>.
  */
 package net.geoprism.registry.axon.projection;
 
@@ -22,6 +22,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
@@ -35,13 +36,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
-import com.orientechnologies.orient.core.db.ODatabaseSession;
 import com.runwaysdk.business.graph.EdgeObject;
 import com.runwaysdk.business.graph.GraphQuery;
 import com.runwaysdk.dataaccess.MdEdgeDAOIF;
 import com.runwaysdk.dataaccess.RelationshipDAO;
 import com.runwaysdk.dataaccess.graph.GraphDBService;
-import com.runwaysdk.dataaccess.graph.GraphRequest;
 import com.runwaysdk.dataaccess.graph.orientdb.OrientDBRequest;
 import com.runwaysdk.dataaccess.transaction.Transaction;
 import com.runwaysdk.dataaccess.transaction.TransactionState;
@@ -83,8 +82,6 @@ import net.geoprism.registry.cache.GeoObjectCache;
 import net.geoprism.registry.cache.LRUCache;
 import net.geoprism.registry.etl.upload.ImportConfiguration.ImportStrategy;
 import net.geoprism.registry.graph.BusinessEdgeType;
-import net.geoprism.registry.graph.BusinessType;
-import net.geoprism.registry.graph.ConceptClass;
 import net.geoprism.registry.graph.ConceptEdgeType;
 import net.geoprism.registry.graph.DataSource;
 import net.geoprism.registry.graph.ObjectClass;
@@ -174,32 +171,48 @@ public class RepositoryProjection
   @Transaction
   public void handleApplyGeoObject(GeoObjectApplyEvent event)
   {
-    GeoObjectOverTime dto = GeoObjectOverTime.fromJSON(ServiceFactory.getAdapter(), event.getObject());
+    GeoObjectOverTime dto = null;
 
-    ServerGeoObjectType type = ServerGeoObjectType.get(dto.getType().getCode());
-
-    ServerGeoObjectIF object = this.gObjectService.fromDTO(type, dto, event.getIsNew());
-
-    this.gObjectService.apply(object, event.getIsImport(), true);
-
-    // ServerGeoObjectIF object = this.gObjectService.apply(dto,
-    // event.getIsNew(), event.getIsImport(), true);
-    //
-    // final ServerGeoObjectType type = object.getType();
-
-    if (event.getIsImport())
+    try
     {
-      String geometryId = object.getValue(DefaultAttribute.GEOMETRY.getName(), event.getStartDate());
-
-      if (!StringUtils.isBlank(geometryId) && !StringUtils.isBlank(event.getHistoryId()))
-      {
-        RelationshipDAO.newInstance(event.getHistoryId(), geometryId, RegistryConstants.JOB_HISTORY_GEOMETRY).apply();
-      }
+      dto = GeoObjectOverTime.fromJSON(ServiceFactory.getAdapter(), event.getObject());
+    }
+    catch (NoSuchElementException e)
+    {
+      // Type doesn't exist: do nothing
     }
 
-    if (event.getRefreshWorking())
+    if (dto != null)
     {
-      updateWorkingLists(object, type);
+
+      ServerGeoObjectType type = ServerGeoObjectType.get(dto.getType().getCode(), false);
+
+      if (type != null)
+      {
+        ServerGeoObjectIF object = this.gObjectService.fromDTO(type, dto, event.getIsNew());
+
+        this.gObjectService.apply(object, event.getIsImport(), true);
+
+        // ServerGeoObjectIF object = this.gObjectService.apply(dto,
+        // event.getIsNew(), event.getIsImport(), true);
+        //
+        // final ServerGeoObjectType type = object.getType();
+
+        if (event.getIsImport())
+        {
+          String geometryId = object.getValue(DefaultAttribute.GEOMETRY.getName(), event.getStartDate());
+
+          if (!StringUtils.isBlank(geometryId) && !StringUtils.isBlank(event.getHistoryId()))
+          {
+            RelationshipDAO.newInstance(event.getHistoryId(), geometryId, RegistryConstants.JOB_HISTORY_GEOMETRY).apply();
+          }
+        }
+
+        if (event.getRefreshWorking())
+        {
+          updateWorkingLists(object, type);
+        }
+      }
     }
   }
 
@@ -207,21 +220,27 @@ public class RepositoryProjection
   @Transaction
   public void handleRemoveParent(GeoObjectRemoveParentEvent event)
   {
-    ServerHierarchyType hierarchyType = this.hService.get(event.getEdgeType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
-    EdgeObject edge = object.getEdge(hierarchyType, event.getEdgeUid());
-
-    if (edge == null)
+    if (type != null)
     {
-      throw new ExecuteOutOfDateChangeRequestException();
-    }
+      this.hService.get(event.getEdgeType()).ifPresent(hierarchyType -> {
 
-    edge.delete();
+        ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), type);
+        EdgeObject edge = object.getEdge(hierarchyType, event.getEdgeUid());
 
-    if (event.getRefreshWorking())
-    {
-      updateWorkingLists(object);
+        if (edge == null)
+        {
+          throw new ExecuteOutOfDateChangeRequestException();
+        }
+
+        edge.delete();
+
+        if (event.getRefreshWorking())
+        {
+          updateWorkingLists(object);
+        }
+      });
     }
   }
 
@@ -229,75 +248,81 @@ public class RepositoryProjection
   @Transaction
   public void handleUpdateParent(GeoObjectUpdateParentEvent event)
   {
-    ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
-    ServerHierarchyType hierarchy = this.hService.get(event.getEdgeType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    EdgeObject edge = object.getEdge(hierarchy, event.getEdgeUid());
-
-    if (edge == null)
+    if (type != null)
     {
-      throw new ExecuteOutOfDateChangeRequestException();
-    }
+      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), type);
+      this.hService.get(event.getEdgeType()).ifPresent(hierarchy -> {
 
-    if (event.getParentType() != null && event.getParentCode() != null)
-    {
-      VertexServerGeoObject newParent = (VertexServerGeoObject) this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
+        EdgeObject edge = object.getEdge(hierarchy, event.getEdgeUid());
 
-      // Parent values can only be changed by deleting the current edge and
-      // creating a new one unfortunately
-      if (!edge.getParent().getOid().equals(newParent.getRunwayId()))
-      {
-        Date _newStartDate = event.getStartDate();
-        Date _newEndDate = event.getEndDate();
-
-        if (_newStartDate == null)
+        if (edge == null)
         {
-          _newStartDate = edge.getObjectValue(EdgeType.START_DATE);
+          throw new ExecuteOutOfDateChangeRequestException();
         }
 
-        if (_newEndDate == null)
+        if (event.getParentType() != null && event.getParentCode() != null)
         {
-          _newEndDate = edge.getObjectValue(EdgeType.END_DATE);
+          VertexServerGeoObject newParent = (VertexServerGeoObject) this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
+
+          // Parent values can only be changed by deleting the current edge and
+          // creating a new one unfortunately
+          if (!edge.getParent().getOid().equals(newParent.getRunwayId()))
+          {
+            Date _newStartDate = event.getStartDate();
+            Date _newEndDate = event.getEndDate();
+
+            if (_newStartDate == null)
+            {
+              _newStartDate = edge.getObjectValue(EdgeType.START_DATE);
+            }
+
+            if (_newEndDate == null)
+            {
+              _newEndDate = edge.getObjectValue(EdgeType.END_DATE);
+            }
+
+            edge.delete();
+
+            // We unfortunately can't use this method because we have to bypass
+            // the votc reordering and validation
+            // go.addParent(newParent, hierarchyType, _newStartDate,
+            // _newEndDate);
+
+            EdgeObject newEdge = object.getVertex().addParent( ( (VertexComponent) newParent ).getVertex(), hierarchy.getObjectEdge());
+            newEdge.setValue(EdgeType.START_DATE, _newStartDate);
+            newEdge.setValue(EdgeType.END_DATE, _newEndDate);
+            newEdge.setValue(DefaultAttribute.UID.getName(), event.getEdgeUid());
+            newEdge.setValue(DefaultAttribute.DATA_SOURCE.getName(), this.sourceService.getByCode(event.getDataSource()).orElse(null));
+            newEdge.apply();
+          }
+        }
+        else
+        {
+          if (event.getStartDate() != null)
+          {
+            edge.setValue(EdgeType.START_DATE, event.getStartDate());
+          }
+
+          if (event.getEndDate() != null)
+          {
+            edge.setValue(EdgeType.END_DATE, event.getEndDate());
+          }
+
+          if (!StringUtils.isBlank(event.getDataSource()))
+          {
+            edge.setValue(DefaultAttribute.DATA_SOURCE.getName(), this.sourceService.getByCode(event.getDataSource()).orElse(null));
+          }
+
+          edge.apply();
         }
 
-        edge.delete();
-
-        // We unfortunately can't use this method because we have to bypass
-        // the votc reordering and validation
-        // go.addParent(newParent, hierarchyType, _newStartDate,
-        // _newEndDate);
-
-        EdgeObject newEdge = object.getVertex().addParent( ( (VertexComponent) newParent ).getVertex(), hierarchy.getObjectEdge());
-        newEdge.setValue(EdgeType.START_DATE, _newStartDate);
-        newEdge.setValue(EdgeType.END_DATE, _newEndDate);
-        newEdge.setValue(DefaultAttribute.UID.getName(), event.getEdgeUid());
-        newEdge.setValue(DefaultAttribute.DATA_SOURCE.getName(), this.sourceService.getByCode(event.getDataSource()).orElse(null));
-        newEdge.apply();
-      }
-    }
-    else
-    {
-      if (event.getStartDate() != null)
-      {
-        edge.setValue(EdgeType.START_DATE, event.getStartDate());
-      }
-
-      if (event.getEndDate() != null)
-      {
-        edge.setValue(EdgeType.END_DATE, event.getEndDate());
-      }
-
-      if (!StringUtils.isBlank(event.getDataSource()))
-      {
-        edge.setValue(DefaultAttribute.DATA_SOURCE.getName(), this.sourceService.getByCode(event.getDataSource()).orElse(null));
-      }
-
-      edge.apply();
-    }
-
-    if (event.getRefreshWorking())
-    {
-      updateWorkingLists(object);
+        if (event.getRefreshWorking())
+        {
+          updateWorkingLists(object);
+        }
+      });
     }
   }
 
@@ -305,25 +330,32 @@ public class RepositoryProjection
   @Transaction
   public void handleCreateParent(GeoObjectCreateParentEvent event)
   {
-    ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
-    ServerHierarchyType hierarchy = this.hService.get(event.getEdgeType());
-    VertexServerGeoObject newParent = (VertexServerGeoObject) this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
-    DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    if (event.getValidate())
+    if (type != null)
     {
-      this.gObjectService.addParent(object, newParent, hierarchy, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
-    }
-    else
-    {
-      MdEdgeDAOIF mdEdge = hierarchy.getMdEdgeDAO();
+      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), type);
 
-      this.gObjectService.addParentRaw(object, newParent.getVertex(), mdEdge, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
-    }
+      this.hService.get(event.getEdgeType()).ifPresent(hierarchy -> {
+        VertexServerGeoObject newParent = (VertexServerGeoObject) this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
+        DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
 
-    if (event.getRefreshWorking())
-    {
-      updateWorkingLists(object);
+        if (event.getValidate())
+        {
+          this.gObjectService.addParent(object, newParent, hierarchy, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
+        }
+        else
+        {
+          MdEdgeDAOIF mdEdge = hierarchy.getMdEdgeDAO();
+
+          this.gObjectService.addParentRaw(object, newParent.getVertex(), mdEdge, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
+        }
+
+        if (event.getRefreshWorking())
+        {
+          updateWorkingLists(object);
+        }
+      });
     }
   }
 
@@ -334,7 +366,7 @@ public class RepositoryProjection
     ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
 
     this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
-      this.gObjectService.applyExternalId(object, event.getAuthority(), event.getExternalId(), event.getStrategy(), true);
+      this.gObjectService.applyExternalId(object, authority.getCode(), event.getExternalId(), event.getStrategy(), true);
     });
   }
 
@@ -345,7 +377,7 @@ public class RepositoryProjection
     ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
 
     this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
-      this.gObjectService.removeExternalId(object, event.getAuthority(), true);
+      this.gObjectService.removeExternalId(object, authority.getCode(), true);
     });
   }
 
@@ -353,31 +385,46 @@ public class RepositoryProjection
   @Transaction
   public void handleGeoObjectApplyEdge(GeoObjectApplyEdgeEvent event)
   {
-    final GraphType graphType = this.graphTypeService.getByCode(event.getEdgeType());
-    DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+    this.graphTypeService.getByCode(event.getEdgeType()).ifPresent(graphType -> {
 
-    ServerGeoObjectIF source = this.getGeoObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
-    ServerGeoObjectIF target = this.getGeoObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
+      DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
 
-    if (event.getValidate())
-    {
+      ServerGeoObjectIF source = this.getGeoObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
+      ServerGeoObjectIF target = this.getGeoObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
 
-      if (ImportStrategy.NEW_AND_UPDATE.equals(event.getStrategy()) || ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
+      if (event.getValidate())
       {
-        // The only existing UNIQUE indexes that exist with edges are by uid. So
-        // we have to look this up if we want an 'update' mechanism. Edges are
-        // created from the source (out) to the target (in).
-        EdgeObject edge = findEdge(target.getVertex().getRID(), source.getVertex().getRID(), graphType, event.getStartDate(), event.getEndDate());
 
-        if (edge != null)
+        if (ImportStrategy.NEW_AND_UPDATE.equals(event.getStrategy()) || ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
         {
-          edge.setValue(EdgeType.START_DATE, event.getStartDate());
-          edge.setValue(EdgeType.END_DATE, event.getEndDate());
-          edge.apply();
-        }
-        else if (ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
-        {
-          throw new DataNotFoundException("Could not find an edge from " + event.getSourceCode() + " to " + event.getTargetCode());
+          // The only existing UNIQUE indexes that exist with edges are by uid.
+          // So
+          // we have to look this up if we want an 'update' mechanism. Edges are
+          // created from the source (out) to the target (in).
+          EdgeObject edge = findEdge(target.getVertex().getRID(), source.getVertex().getRID(), (GraphType) graphType, event.getStartDate(), event.getEndDate());
+
+          if (edge != null)
+          {
+            edge.setValue(EdgeType.START_DATE, event.getStartDate());
+            edge.setValue(EdgeType.END_DATE, event.getEndDate());
+            edge.apply();
+          }
+          else if (ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
+          {
+            throw new DataNotFoundException("Could not find an edge from " + event.getSourceCode() + " to " + event.getTargetCode());
+          }
+          else
+          {
+            if (graphType instanceof ServerHierarchyType)
+            {
+              // For hierarchies the edge points to the parent from the child
+              this.gObjectService.addParent(target, source, (ServerHierarchyType) graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
+            }
+            else
+            {
+              source.addGraphChild(target, (GraphType) graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
+            }
+          }
         }
         else
         {
@@ -388,85 +435,77 @@ public class RepositoryProjection
           }
           else
           {
-            source.addGraphChild(target, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
+            source.addGraphChild(target, (GraphType) graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
           }
         }
       }
       else
       {
-        if (graphType instanceof ServerHierarchyType)
-        {
-          // For hierarchies the edge points to the parent from the child
-          this.gObjectService.addParent(target, source, (ServerHierarchyType) graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
-        }
-        else
-        {
-          source.addGraphChild(target, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, event.getValidate());
-        }
-      }
-    }
-    else
-    {
-      Object targetRid = target.getVertex().getRID();
-      Object sourceRid = source.getVertex().getRID();
+        Object targetRid = target.getVertex().getRID();
+        Object sourceRid = source.getVertex().getRID();
 
-      if (ImportStrategy.NEW_AND_UPDATE.equals(event.getStrategy()) || ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
-      {
-        // The only existing UNIQUE indexes that exist with edges are by uid. So
-        // we have to look this up if we want an 'update' mechanism.
-        EdgeObject edge = findEdge(targetRid, sourceRid, graphType, event.getStartDate(), event.getEndDate());
+        if (ImportStrategy.NEW_AND_UPDATE.equals(event.getStrategy()) || ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
+        {
+          // The only existing UNIQUE indexes that exist with edges are by uid.
+          // So
+          // we have to look this up if we want an 'update' mechanism.
+          EdgeObject edge = findEdge(targetRid, sourceRid, (GraphType) graphType, event.getStartDate(), event.getEndDate());
 
-        if (edge != null)
-        {
-          edge.setValue(EdgeType.START_DATE, event.getStartDate());
-          edge.setValue(EdgeType.END_DATE, event.getEndDate());
-          edge.apply();
-        }
-        else if (ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
-        {
-          throw new DataNotFoundException("Could not find an edge from " + targetRid + " to " + sourceRid);
+          if (edge != null)
+          {
+            edge.setValue(EdgeType.START_DATE, event.getStartDate());
+            edge.setValue(EdgeType.END_DATE, event.getEndDate());
+            edge.apply();
+          }
+          else if (ImportStrategy.UPDATE_ONLY.equals(event.getStrategy()))
+          {
+            throw new DataNotFoundException("Could not find an edge from " + targetRid + " to " + sourceRid);
+          }
+          else
+          {
+            this.newEdge(sourceRid, targetRid, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
+          }
         }
         else
         {
           this.newEdge(sourceRid, targetRid, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
         }
       }
-      else
-      {
-        this.newEdge(sourceRid, targetRid, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
-      }
-    }
 
-    if (StringUtils.isNotBlank(event.getHistoryId()))
-    {
-      createImportHistoryRelationship(event, source);
-      createImportHistoryRelationship(event, target);
-    }
+      if (StringUtils.isNotBlank(event.getHistoryId()))
+      {
+        createImportHistoryRelationship(event, source);
+        createImportHistoryRelationship(event, target);
+      }
+    });
   }
 
   @EventHandler
   @Transaction
   public void handleRemoteGeoObject(RemoteGeoObjectEvent event)
   {
-    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
+    if (type != null)
     {
-      GeoObject dto = GeoObject.fromJSON(ServiceFactory.getAdapter(), event.getObject());
-
-      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType(), false);
-
-      if (object == null)
+      if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
       {
-        object = this.gObjectService.newInstance(type);
-      }
+        GeoObject dto = GeoObject.fromJSON(ServiceFactory.getAdapter(), event.getObject());
 
-      this.gObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
-      this.gObjectService.apply(object, false, false);
-    }
-    else
-    {
-      logger.trace("Skipping remote geo object: [" + event.getType() + "][" + event.getCode() + "] - [" + event.getIsNew() + "]");
+        ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType(), false);
+
+        if (object == null)
+        {
+          object = this.gObjectService.newInstance(type);
+        }
+
+        this.gObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
+        this.gObjectService.apply(object, false, false);
+      }
+      else
+      {
+        logger.trace("Skipping remote geo object: [" + event.getType() + "][" + event.getCode() + "] - [" + event.getIsNew() + "]");
+      }
     }
   }
 
@@ -474,19 +513,22 @@ public class RepositoryProjection
   @Transaction
   public void handleRemoteGeoObjectApplyExternalIdEvent(RemoteGeoObjectApplyExternalIdEvent event)
   {
-    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
+    if (type != null)
     {
-      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
+      if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
+      {
+        ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
 
-      this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
-        this.gObjectService.applyExternalId(object, event.getAuthority(), event.getExternalId(), ImportStrategy.NEW_AND_UPDATE, false);
-      });
-    }
-    else
-    {
-      logger.trace("Skipping remote create external ids: [" + event.getType() + "][" + event.getCode() + "][" + event.getAuthority() + "]");
+        this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
+          this.gObjectService.applyExternalId(object, authority.getCode(), event.getExternalId(), ImportStrategy.NEW_AND_UPDATE, false);
+        });
+      }
+      else
+      {
+        logger.trace("Skipping remote create external ids: [" + event.getType() + "][" + event.getCode() + "][" + event.getAuthority() + "]");
+      }
     }
   }
 
@@ -494,19 +536,22 @@ public class RepositoryProjection
   @Transaction
   public void handleRemoteGeoObjectRemoveExternalIdEvent(RemoteGeoObjectRemoveExternalIdEvent event)
   {
-    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
+    if (type != null)
     {
-      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
+      if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
+      {
+        ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
 
-      this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
-        this.gObjectService.removeExternalId(object, event.getAuthority(), false);
-      });
-    }
-    else
-    {
-      logger.trace("Skipping remote create external ids: [" + event.getType() + "][" + event.getCode() + "][" + event.getAuthority() + "]");
+        this.authorityService.getByCode(event.getAuthority()).ifPresent(authority -> {
+          this.gObjectService.removeExternalId(object, authority.getCode(), false);
+        });
+      }
+      else
+      {
+        logger.trace("Skipping remote create external ids: [" + event.getType() + "][" + event.getCode() + "][" + event.getAuthority() + "]");
+      }
     }
   }
 
@@ -514,57 +559,59 @@ public class RepositoryProjection
   @Transaction
   public void handleRemoteParent(RemoteGeoObjectSetParentEvent event)
   {
-    ServerHierarchyType hierarchyType = this.hService.get(event.getEdgeType());
+    this.hService.get(event.getEdgeType()).ifPresent(hierarchyType -> {
 
-    if (!GeoprismProperties.getOrigin().equals(hierarchyType.getOrigin()))
-    {
-      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
-
-      String edgeUid = event.getEdgeUid();
-
-      EdgeObject edge = object.getEdge(hierarchyType, edgeUid);
-
-      if (edge != null)
+      if (!GeoprismProperties.getOrigin().equals(hierarchyType.getOrigin()))
       {
-        edge.delete();
-      }
+        ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
 
-      if (!StringUtils.isBlank(event.getParentCode()) && event.getParentType() != null)
+        String edgeUid = event.getEdgeUid();
+
+        EdgeObject edge = object.getEdge(hierarchyType, edgeUid);
+
+        if (edge != null)
+        {
+          edge.delete();
+        }
+
+        if (!StringUtils.isBlank(event.getParentCode()) && event.getParentType() != null)
+        {
+          ServerGeoObjectIF parent = this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
+          DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+
+          this.gObjectService.addParent(object, parent, hierarchyType, event.getStartDate(), event.getEndDate(), edgeUid, dataSource, false);
+        }
+      }
+      else
       {
-        ServerGeoObjectIF parent = this.gObjectService.getGeoObjectByCode(event.getParentCode(), event.getParentType());
-        DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
-
-        this.gObjectService.addParent(object, parent, hierarchyType, event.getStartDate(), event.getEndDate(), edgeUid, dataSource, false);
+        logger.trace("Skipping remote set parent: [" + event.getEdgeType() + "][" + event.getType() + "][" + event.getCode() + "]");
       }
-    }
-    else
-    {
-      logger.trace("Skipping remote set parent: [" + event.getEdgeType() + "][" + event.getType() + "][" + event.getCode() + "]");
-    }
+    });
   }
 
   @EventHandler
   @Transaction
   public void handleRemoteCreateEdge(RemoteGeoObjectCreateEdgeEvent event)
   {
-    final GraphType graphType = this.graphTypeService.getByCode(event.getEdgeType());
+    this.graphTypeService.getByCode(event.getEdgeType()).ifPresent(graphType -> {
 
-    if (!GeoprismProperties.getOrigin().equals(graphType.getOrigin()))
-    {
-      Object sourceRid = getOrFetchGeoObjectRid(event.getSourceCode(), event.getSourceType());
-      Object targetRid = getOrFetchGeoObjectRid(event.getTargetCode(), event.getTargetType());
-      DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
-
-      // Ensure the edge doesn't already exist
-      if (!this.gObjectService.exists(graphType, event.getEdgeUid()))
+      if (!GeoprismProperties.getOrigin().equals(graphType.getOrigin()))
       {
-        this.newEdge(targetRid, sourceRid, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
+        Object sourceRid = getOrFetchGeoObjectRid(event.getSourceCode(), event.getSourceType());
+        Object targetRid = getOrFetchGeoObjectRid(event.getTargetCode(), event.getTargetType());
+        DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+
+        // Ensure the edge doesn't already exist
+        if (!this.gObjectService.exists((GraphType) graphType, event.getEdgeUid()))
+        {
+          this.newEdge(targetRid, sourceRid, graphType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
+        }
       }
-    }
-    else
-    {
-      logger.trace("Skipping remote create edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
-    }
+      else
+      {
+        logger.trace("Skipping remote create edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
+      }
+    });
   }
 
   protected void updateWorkingLists(ServerGeoObjectIF object)
@@ -651,30 +698,32 @@ public class RepositoryProjection
   @Transaction
   public void handleApplyConceptObject(ConceptObjectApplyEvent event)
   {
-    ConceptClass type = this.cClassService.getByCodeOrThrow(event.getType());
+    this.cClassService.getByCode(event.getType()).ifPresent(type -> {
 
-    ObjectOverTimeDTO dto = event.getObject();
+      ObjectOverTimeDTO dto = event.getObject();
 
-    ConceptObject object = event.getIsNew() ? this.cObjectService.newInstance(type) : this.cObjectService.getByCode(type, event.getCode()).orElseThrow();
+      ConceptObject object = event.getIsNew() ? this.cObjectService.newInstance(type) : this.cObjectService.getByCode(type, event.getCode()).orElseThrow();
 
-    this.cObjectService.populate(object, dto);
+      this.cObjectService.populate(object, dto);
 
-    this.cObjectService.apply(object);
+      this.cObjectService.apply(object);
+    });
   }
 
   @EventHandler
   @Transaction
   public void handleApplyBusinessObject(BusinessObjectApplyEvent event)
   {
-    BusinessType type = this.bTypeService.getByCodeOrThrow(event.getType());
+    this.bTypeService.getByCode(event.getType()).ifPresent(type -> {
 
-    ObjectOverTimeDTO dto = event.getObject();
+      ObjectOverTimeDTO dto = event.getObject();
 
-    BusinessObject object = event.getIsNew() ? this.bObjectService.newInstance(type) : this.bObjectService.getByCode(type, event.getCode()).orElseThrow();
+      BusinessObject object = event.getIsNew() ? this.bObjectService.newInstance(type) : this.bObjectService.getByCode(type, event.getCode()).orElseThrow();
 
-    this.bObjectService.populate(object, dto);
+      this.bObjectService.populate(object, dto);
 
-    this.bObjectService.apply(object);
+      this.bObjectService.apply(object);
+    });
   }
 
   @EventHandler
@@ -686,20 +735,21 @@ public class RepositoryProjection
     //
     // this.eObjectService.getByUid(edgeType, event.getEdgeUid()).ifPresent(edge
     // -> edge.delete());
-    EdgeType edgeType = this.edgeTypeService.getByCode(event.getEdgeType());
+    this.edgeTypeService.getByCode(event.getEdgeType()).ifPresent(edgeType -> {
 
-    String clazz = edgeType.getMdEdgeDAO().getDBClassName();
+      String clazz = edgeType.getMdEdgeDAO().getDBClassName();
 
-    StringBuilder statement = new StringBuilder();
-    statement.append("DELETE EDGE " + clazz);
-    statement.append(" WHERE uid = :uid");
+      StringBuilder statement = new StringBuilder();
+      statement.append("DELETE EDGE " + clazz);
+      statement.append(" WHERE uid = :uid");
 
-    GraphDBService service = GraphDBService.getInstance();
-    OrientDBRequest request = (OrientDBRequest) service.getGraphDBRequest();
+      GraphDBService service = GraphDBService.getInstance();
+      OrientDBRequest request = (OrientDBRequest) service.getGraphDBRequest();
 
-    service.command(request, statement.toString(), Map.of("uid", event.getEdgeUid()));
+      service.command(request, statement.toString(), Map.of("uid", event.getEdgeUid()));
 
-    publisher.publishEvent(new ClearObjectCacheEvent(this));
+      publisher.publishEvent(new ClearObjectCacheEvent(this));
+    });
   }
 
   @EventHandler
@@ -723,64 +773,65 @@ public class RepositoryProjection
 
   private void handleBusinessObjectApplyEdgeEvent(ObjectApplyEdgeEvent event)
   {
-    BusinessEdgeType edgeType = this.bEdgeService.getByCodeOrThrow(event.getEdgeType());
+    this.bEdgeService.getByCode(event.getEdgeType()).ifPresent(edgeType -> {
 
-    DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+      DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
 
-    VertexComponent source = edgeType.getIsParentGeoObject() ? //
-        this.getGeoObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType()) : //
-        this.getBusinessObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
+      VertexComponent source = edgeType.getIsParentGeoObject() ? //
+          this.getGeoObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType()) : //
+          this.getBusinessObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
 
-    VertexComponent target = edgeType.getIsChildGeoObject() ? //
-        this.getGeoObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType()) : //
-        this.getBusinessObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
+      VertexComponent target = edgeType.getIsChildGeoObject() ? //
+          this.getGeoObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType()) : //
+          this.getBusinessObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
 
-    if (event.getValidate())
-    {
-      this.bObjectService.addChild(source, edgeType, target, event.getEdgeUid(), event.getStartDate(), event.getEndDate(), dataSource);
-    }
-    else
-    {
-      Object sourceRid = source.getVertex().getRID();
-      Object targetRid = target.getVertex().getRID();
-
-      this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
-    }
-
-    if (StringUtils.isNotBlank(event.getHistoryId()))
-    {
-      if (edgeType.getIsParentGeoObject())
+      if (event.getValidate())
       {
-        createImportHistoryRelationship(event, (ServerGeoObjectIF) source);
+        this.bObjectService.addChild(source, edgeType, target, event.getEdgeUid(), event.getStartDate(), event.getEndDate(), dataSource);
+      }
+      else
+      {
+        Object sourceRid = source.getVertex().getRID();
+        Object targetRid = target.getVertex().getRID();
+
+        this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
       }
 
-      if (edgeType.getIsChildGeoObject())
+      if (StringUtils.isNotBlank(event.getHistoryId()))
       {
-        createImportHistoryRelationship(event, (ServerGeoObjectIF) target);
+        if (edgeType.getIsParentGeoObject())
+        {
+          createImportHistoryRelationship(event, (ServerGeoObjectIF) source);
+        }
+
+        if (edgeType.getIsChildGeoObject())
+        {
+          createImportHistoryRelationship(event, (ServerGeoObjectIF) target);
+        }
       }
-    }
+    });
   }
 
   private void handleConceptObjectApplyEdgeEvent(ObjectApplyEdgeEvent event)
   {
-    ConceptEdgeType edgeType = this.cEdgeService.getByCodeOrThrow(event.getEdgeType());
+    this.cEdgeService.getByCode(event.getEdgeType()).ifPresent(edgeType -> {
+      DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
 
-    DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+      ConceptObject source = this.getConceptObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
+      ConceptObject target = this.getConceptObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
 
-    ConceptObject source = this.getConceptObjectCache().getOrFetchByCode(event.getSourceCode(), event.getSourceType());
-    ConceptObject target = this.getConceptObjectCache().getOrFetchByCode(event.getTargetCode(), event.getTargetType());
+      if (event.getValidate())
+      {
+        this.cObjectService.addChild(source, edgeType, target, event.getEdgeUid(), event.getStartDate(), event.getEndDate(), dataSource);
+      }
+      else
+      {
+        Object sourceRid = source.getVertex().getRID();
+        Object targetRid = target.getVertex().getRID();
 
-    if (event.getValidate())
-    {
-      this.cObjectService.addChild(source, edgeType, target, event.getEdgeUid(), event.getStartDate(), event.getEndDate(), dataSource);
-    }
-    else
-    {
-      Object sourceRid = source.getVertex().getRID();
-      Object targetRid = target.getVertex().getRID();
-
-      this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
-    }
+        this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, true);
+      }
+    });
   }
 
   @EventHandler
@@ -801,116 +852,117 @@ public class RepositoryProjection
 
   public void handleRemoteBusinessObject(RemoteObjectApplyEvent event)
   {
-    BusinessType type = this.bTypeService.getByCodeOrThrow(event.getType());
-
-    if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
-    {
-      ObjectAtTimeDTO dto = event.getObject();
-
-      BusinessObject object = this.bObjectService.getByCode(type, event.getCode()).orElse(null);
-
-      if (object == null)
+    this.bTypeService.getByCode(event.getType()).ifPresent(type -> {
+      if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
       {
-        object = this.bObjectService.newInstance(type);
+        ObjectAtTimeDTO dto = event.getObject();
+
+        BusinessObject object = this.bObjectService.getByCode(type, event.getCode()).orElse(null);
+
+        if (object == null)
+        {
+          object = this.bObjectService.newInstance(type);
+        }
+
+        this.bObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
+
+        this.bObjectService.apply(object, false);
       }
-
-      this.bObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
-
-      this.bObjectService.apply(object, false);
-    }
-    else
-    {
-      logger.trace("Skipping remote business object: [" + event.getType() + "][" + event.getCode() + "]");
-    }
+      else
+      {
+        logger.trace("Skipping remote business object: [" + event.getType() + "][" + event.getCode() + "]");
+      }
+    });
   }
 
   public void handleRemoteConceptObject(RemoteObjectApplyEvent event)
   {
-    ConceptClass type = this.cClassService.getByCodeOrThrow(event.getType());
-
-    if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
-    {
-      ObjectAtTimeDTO dto = event.getObject();
-
-      ConceptObject object = this.cObjectService.getByCode(type, event.getCode()).orElse(null);
-
-      if (object == null)
+    this.cClassService.getByCode(event.getType()).ifPresent(type -> {
+      if (!GeoprismProperties.getOrigin().equals(type.getOrigin()))
       {
-        object = this.cObjectService.newInstance(type);
+        ObjectAtTimeDTO dto = event.getObject();
+
+        ConceptObject object = this.cObjectService.getByCode(type, event.getCode()).orElse(null);
+
+        if (object == null)
+        {
+          object = this.cObjectService.newInstance(type);
+        }
+
+        this.cObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
+
+        this.cObjectService.apply(object, false);
       }
-
-      this.cObjectService.populate(object, dto, event.getStartDate(), event.getEndDate());
-
-      this.cObjectService.apply(object, false);
-    }
-    else
-    {
-      logger.trace("Skipping remote concept object: [" + event.getType() + "][" + event.getCode() + "]");
-    }
+      else
+      {
+        logger.trace("Skipping remote concept object: [" + event.getType() + "][" + event.getCode() + "]");
+      }
+    });
   }
 
   @EventHandler
   @Transaction
   public void handleRemoteObjectApplyEdge(RemoteObjectApplyEdgeEvent event)
   {
-    EdgeType edgeType = this.edgeTypeService.getByCode(event.getEdgeType());
+    this.edgeTypeService.getByCode(event.getEdgeType()).ifPresent(edgeType -> {
 
-    if (!GeoprismProperties.getOrigin().equals(edgeType.getOrigin()))
-    {
-      if (edgeType instanceof BusinessEdgeType)
+      if (!GeoprismProperties.getOrigin().equals(edgeType.getOrigin()))
       {
-        BusinessEdgeType bEdgeType = (BusinessEdgeType) edgeType;
-
-        Object sourceRid = bEdgeType.getIsParentGeoObject() ? //
-            getOrFetchGeoObjectRid(event.getSourceCode(), event.getSourceType()) : //
-            getOrFetchBusinessRid(event.getSourceCode(), event.getSourceType());
-
-        Object targetRid = bEdgeType.getIsChildGeoObject() ? //
-            getOrFetchGeoObjectRid(event.getTargetCode(), event.getTargetType()) : //
-            getOrFetchBusinessRid(event.getTargetCode(), event.getTargetType());
-
-        DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
-
-        if (!this.bObjectService.exists(bEdgeType, event.getEdgeUid()))
+        if (edgeType instanceof BusinessEdgeType)
         {
-          this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
+          BusinessEdgeType bEdgeType = (BusinessEdgeType) edgeType;
+
+          Object sourceRid = bEdgeType.getIsParentGeoObject() ? //
+              getOrFetchGeoObjectRid(event.getSourceCode(), event.getSourceType()) : //
+              getOrFetchBusinessRid(event.getSourceCode(), event.getSourceType());
+
+          Object targetRid = bEdgeType.getIsChildGeoObject() ? //
+              getOrFetchGeoObjectRid(event.getTargetCode(), event.getTargetType()) : //
+              getOrFetchBusinessRid(event.getTargetCode(), event.getTargetType());
+
+          DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+
+          if (!this.bObjectService.exists(bEdgeType, event.getEdgeUid()))
+          {
+            this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
+          }
+        }
+        else if (edgeType instanceof ConceptEdgeType)
+        {
+          ConceptEdgeType cEdgeType = (ConceptEdgeType) edgeType;
+
+          Object sourceRid = getOrFetchConceptRid(event.getSourceCode(), event.getSourceType());
+          Object targetRid = getOrFetchConceptRid(event.getTargetCode(), event.getTargetType());
+
+          DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
+
+          if (!this.cObjectService.exists(cEdgeType, event.getEdgeUid()))
+          {
+            this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
+          }
         }
       }
-      else if (edgeType instanceof ConceptEdgeType)
+      else
       {
-        ConceptEdgeType cEdgeType = (ConceptEdgeType) edgeType;
-
-        Object sourceRid = getOrFetchConceptRid(event.getSourceCode(), event.getSourceType());
-        Object targetRid = getOrFetchConceptRid(event.getTargetCode(), event.getTargetType());
-
-        DataSource dataSource = this.sourceService.getByCode(event.getDataSource()).orElse(null);
-
-        if (!this.cObjectService.exists(cEdgeType, event.getEdgeUid()))
-        {
-          this.newEdge(sourceRid, targetRid, edgeType, event.getStartDate(), event.getEndDate(), event.getEdgeUid(), dataSource, false);
-        }
+        logger.trace("Skipping remote create edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
       }
-    }
-    else
-    {
-      logger.trace("Skipping remote create edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
-    }
+    });
   }
 
   @EventHandler
   @Transaction
   public void handleRemoteObjectRemoveEdge(RemoteObjectApplyEdgeEvent event)
   {
-    EdgeType edgeType = this.edgeTypeService.getByCode(event.getEdgeType());
-
-    if (!GeoprismProperties.getOrigin().equals(edgeType.getOrigin()))
-    {
-      this.eObjectService.getByUid(edgeType, event.getEdgeUid()).ifPresent(edge -> edge.delete());
-    }
-    else
-    {
-      logger.trace("Skipping remote remove edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
-    }
+    this.edgeTypeService.getByCode(event.getEdgeType()).ifPresent(edgeType -> {
+      if (!GeoprismProperties.getOrigin().equals(edgeType.getOrigin()))
+      {
+        this.eObjectService.getByUid(edgeType, event.getEdgeUid()).ifPresent(edge -> edge.delete());
+      }
+      else
+      {
+        logger.trace("Skipping remote remove edge: [" + event.getEdgeType() + "][" + event.getSourceType() + "][" + event.getSourceCode() + "]");
+      }
+    });
   }
 
   private Object getOrFetchBusinessRid(String code, TypeInfo type)
@@ -986,11 +1038,16 @@ public class RepositoryProjection
 
   public void handleRemoveGeoObjectEvent(RemoveGeoObjectEvent event)
   {
-    ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), event.getType());
+    ServerGeoObjectType type = ServerGeoObjectType.get(event.getType().getTypeCode(), true);
 
-    if (object != null)
+    if (type != null)
     {
-      this.gObjectService.delete(object);
+      ServerGeoObjectIF object = this.gObjectService.getGeoObjectByCode(event.getCode(), type);
+
+      if (object != null)
+      {
+        this.gObjectService.delete(object);
+      }
     }
   }
 
@@ -998,41 +1055,42 @@ public class RepositoryProjection
   {
     if (event.getType().getTypeClass().equals(TypeClass.BUSINESS_TYPE))
     {
-      BusinessType type = this.bTypeService.getByCodeOrThrow(event.getType());
-
-      this.bObjectService.getByCode(type, event.getCode()).ifPresentOrElse(object -> {
-        this.bObjectService.delete(object);
-      }, () -> logger.debug("Unable to find business object for delete [" + type.getCode() + "][" + event.getCode() + "]"));
+      this.bTypeService.getByCode(event.getType()).ifPresent(type -> {
+        this.bObjectService.getByCode(type, event.getCode()).ifPresentOrElse(object -> {
+          this.bObjectService.delete(object);
+        }, () -> logger.debug("Unable to find business object for delete [" + type.getCode() + "][" + event.getCode() + "]"));
+      });
     }
     else
     {
-      ConceptClass type = this.cClassService.getByCodeOrThrow(event.getType());
-
-      this.cObjectService.getByCode(type, event.getCode()).ifPresentOrElse(object -> {
-        this.cObjectService.delete(object);
-      }, () -> logger.debug("Unable to find concept for delete [" + type.getCode() + "][" + event.getCode() + "]"));
+      this.cClassService.getByCode(event.getType()).ifPresent(type -> {
+        this.cObjectService.getByCode(type, event.getCode()).ifPresentOrElse(object -> {
+          this.cObjectService.delete(object);
+        }, () -> logger.debug("Unable to find concept for delete [" + type.getCode() + "][" + event.getCode() + "]"));
+      });
     }
 
   }
 
   public void handleRemoveGeoObjectEdgeEvent(RemoveGeoObjectEdgeEvent event)
   {
-    GraphType graphType = this.graphTypeService.getByCode(event.getEdgeType());
+    this.graphTypeService.getByCode(event.getEdgeType()).ifPresent(graphType -> {
 
-    Map<String, Object> parameters = new HashMap<String, Object>();
+      Map<String, Object> parameters = new HashMap<String, Object>();
 
-    String clazz = graphType.getMdEdgeDAO().getDBClassName();
+      String clazz = graphType.getMdEdgeDAO().getDBClassName();
 
-    StringBuilder statement = new StringBuilder();
-    statement.append("DELETE EDGE " + clazz);
-    statement.append(" WHERE uid = '" + event.getEdgeUid() + "'");
+      StringBuilder statement = new StringBuilder();
+      statement.append("DELETE EDGE " + clazz);
+      statement.append(" WHERE uid = '" + event.getEdgeUid() + "'");
 
-    GraphDBService service = GraphDBService.getInstance();
-    OrientDBRequest request = (OrientDBRequest) service.getGraphDBRequest();
+      GraphDBService service = GraphDBService.getInstance();
+      OrientDBRequest request = (OrientDBRequest) service.getGraphDBRequest();
 
-    service.command(request, statement.toString(), parameters);
+      service.command(request, statement.toString(), parameters);
 
-    publisher.publishEvent(new ClearObjectCacheEvent(this));
+      publisher.publishEvent(new ClearObjectCacheEvent(this));
+    });
   }
 
   private void createImportHistoryRelationship(ImportHistoryEvent event, ServerGeoObjectIF sgo)
