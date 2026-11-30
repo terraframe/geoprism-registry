@@ -58,7 +58,6 @@ import { WebSockets } from '@shared/component/web-sockets/web-sockets';
     NgClass,
     BsDropdownModule,
     PublishEventsComponent,
-    LocalizePipe,
     ProgressBarComponent,
   ],
 })
