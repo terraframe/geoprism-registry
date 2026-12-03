@@ -124,7 +124,7 @@ public class PublishEventService
   {
     // Add all types in a hierarchy to the exported geo object types
     List<String> codes = configuration.getHierarchyTypes() //
-        .map(code -> this.hiearchyService.get(code)) //
+        .map(code -> this.hiearchyService.getOrThrow(code)) //
         .map(hierarchy -> this.hiearchyService.getAllTypes(hierarchy)) //
         .flatMap(List::stream) //
         .map(type -> type.getCode()) //

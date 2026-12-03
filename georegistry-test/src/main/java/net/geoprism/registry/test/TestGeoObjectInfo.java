@@ -84,10 +84,11 @@ public class TestGeoObjectInfo extends TestCachedObject<ServerGeoObjectIF>
 
   private void initialize(String code, TestGeoObjectTypeInfo testUni, Boolean exists, Boolean isNew, TestDataSourceInfo source)
   {
-//    if (code.contains(" "))
-//    {
-//      throw new ProgrammingErrorException("This will cause a confusing error downstream. Your code can't have a space in it.");
-//    }
+    // if (code.contains(" "))
+    // {
+    // throw new ProgrammingErrorException("This will cause a confusing error
+    // downstream. Your code can't have a space in it.");
+    // }
 
     this.code = code;
     this.displayLabel = code;
@@ -521,6 +522,7 @@ public class TestGeoObjectInfo extends TestCachedObject<ServerGeoObjectIF>
     builder.setObject(this.newGeoObjectOverTime(adapter));
     builder.setIsImport(false);
     builder.setIsNew(this.isNew);
+    builder.setAttributeUpdate(!this.isNew);
 
     EventGateway gateway = ServiceFactory.getBean(EventGateway.class);
 
