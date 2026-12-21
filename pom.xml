@@ -43,7 +43,7 @@
     <!-- Must match the JTS version GeoTools is built against (see gt-platform-dependencies) -->
     <jts.version>1.20.0</jts.version>
     <!-- Overrides the Tomcat that spring-boot-starter-web brings in (11.0.24 has CVE-2026-65905, CVE-2026-65182, CVE-2026-68525) -->
-    <tomcat.version>11.0.26</tomcat.version>
+    <tomcat.version>11.0.29</tomcat.version>
     <!-- Overrides the lz4-java that runwaysdk-orientdb 4.0.6 brings in (via geoprism-common). 1.11.1 has CVE-2026-106451 (HIGH,
          native library temp-file replacement) and CVE-2026-106449/106450/106452/106453 (decompression DoS). Runway 4.0.7
          already pins 1.11.4; this override can be removed once geoprism depends on runwaysdk 4.0.7 or later. -->
